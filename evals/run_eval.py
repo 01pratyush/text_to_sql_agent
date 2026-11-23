@@ -68,10 +68,19 @@ def grade(question: dict, run: dict) -> tuple[str, str]:
         return "recursion_limit", run["error"]
     if run["status"] == "error":
         return "api_error", run["error"]
-    if run["sql"] is None:
-        if run["sql_attempts"]:
-            return "sql_error", "every run_sql attempt failed"
-        return "no_sql", "agent answered without running a query"
+    if not run["submitted"]:
+        attempts = run["sql_attempts"]
+        if attempts and not any(a["ok"] for a in attempts):
+            detail = "and every run_sql attempt failed"
+        elif not attempts:
+            detail = "and never ran a query"
+        else:
+            detail = "even after the reminder"
+        return "no_submission", f"agent didn't call submit_answer {detail}"
+    # Every current question has an answer in the data, so asking for
+    # clarification or declining counts as a failure
+    if run["answer_status"] != "answered":
+        return "not_answered", f"agent chose '{run['answer_status']}': {run['answer'][:80]}"
     matched, reason = execution_match(run["sql"], question["reference_sql"], question["ordered"])
     return ("pass" if matched else "wrong_result"), reason
 

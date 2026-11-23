@@ -36,6 +36,15 @@ if not DB_PATH.exists():
 _con = duckdb.connect(str(DB_PATH), read_only=True)
 
 
+# The tools below return expected errors as text starting with one of these
+ERROR_PREFIXES = ("Error", "SQL error", "SQL syntax error")
+
+
+def is_error_result(text: str) -> bool:
+    """Whether a tool's output is one of the error messages returned below."""
+    return text.startswith(ERROR_PREFIXES)
+
+
 def _format_rows(columns: list[str], rows: list[tuple]) -> str:
     """Render rows as a compact pipe-separated table the model can read."""
     def cell(value) -> str:
