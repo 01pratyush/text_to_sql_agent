@@ -2,8 +2,9 @@
 
 Run from the project root:
 
-    python -m evals.run_eval                    # every question once
+    python -m evals.run_eval                    # every graded question once
     python -m evals.run_eval --ids c01,t05      # only these questions
+    python -m evals.run_eval --tiers natural    # only one tier (see evals/README.md)
     python -m evals.run_eval --repeats 3        # each question 3 times
 
 Each run is saved to evals/results/<timestamp>.jsonl: one "meta" line describing
@@ -28,6 +29,7 @@ from pathlib import Path
 
 from evals.agent_runner import run_agent
 from evals.compare import execution_match
+from evals.dataset import DEFAULT_TIERS, TIERS, dataset_hash, load_questions
 from log_config import run_context, setup_logging
 from main import LLM_CONFIG, RECURSION_LIMIT, SYSTEM_PROMPT
 from setup_db import db_info
@@ -35,19 +37,7 @@ from tracing import setup_tracing
 
 log = logging.getLogger("evals.run_eval")
 
-DATASET = Path("evals") / "questions.jsonl"
 RESULTS_DIR = Path("evals") / "results"
-
-
-def load_questions(ids: list[str] | None) -> list[dict]:
-    with open(DATASET, encoding="utf-8") as f:
-        questions = [json.loads(line) for line in f if line.strip()]
-    if ids:
-        unknown = set(ids) - {q["id"] for q in questions}
-        if unknown:
-            raise SystemExit(f"Unknown question ids: {', '.join(sorted(unknown))}")
-        questions = [q for q in questions if q["id"] in ids]
-    return questions
 
 
 def git_version() -> str:
@@ -86,14 +76,14 @@ def print_summary(records: list[dict]) -> None:
     if fallback_runs:
         print(f"  WARNING: {fallback_runs}/{total} attempts used {LLM_CONFIG.fallback_model} for at least one call")
 
-    by_difficulty = defaultdict(lambda: [0, 0])
-    for r in records:
-        by_difficulty[r["difficulty"]][0] += r["outcome"] == "pass"
-        by_difficulty[r["difficulty"]][1] += 1
-    order = ["easy", "medium", "hard"]
-    parts = [f"{d} {p}/{n}" for d, (p, n) in sorted(by_difficulty.items(),
-             key=lambda kv: order.index(kv[0]) if kv[0] in order else len(order))]
-    print("  by difficulty: " + " · ".join(parts))
+    for key, order in (("tier", list(TIERS)), ("difficulty", ["easy", "medium", "hard"])):
+        groups = defaultdict(lambda: [0, 0])
+        for r in records:
+            groups[r[key]][0] += r["outcome"] == "pass"
+            groups[r[key]][1] += 1
+        parts = [f"{g} {p}/{n}" for g, (p, n) in sorted(groups.items(),
+                 key=lambda kv: order.index(kv[0]) if kv[0] in order else len(order))]
+        print(f"  by {key}: " + " · ".join(parts))
 
     failures = Counter(r["outcome"] for r in records if r["outcome"] != "pass")
     if failures:
@@ -119,7 +109,8 @@ def print_summary(records: list[dict]) -> None:
 
 def main():
     parser = argparse.ArgumentParser(description="Run the text-to-SQL eval.")
-    parser.add_argument("--ids", help="Comma-separated question ids to run (default: all)")
+    parser.add_argument("--ids", help="Comma-separated question ids to run (overrides --tiers)")
+    parser.add_argument("--tiers", help=f"Comma-separated tiers to run (default: {','.join(DEFAULT_TIERS)})")
     parser.add_argument("--repeats", type=int, default=1, help="Runs per question (default: 1)")
     parser.add_argument("--pause", type=float, default=2.0,
                         help="Seconds to wait between questions, to ease provider rate limits (default: 2)")
@@ -127,7 +118,12 @@ def main():
     setup_logging(console_level=os.environ.get("LOG_LEVEL", "WARNING"))
     setup_tracing("text-to-sql-evals")
 
-    questions = load_questions(args.ids.split(",") if args.ids else None)
+    questions = load_questions(args.ids.split(",") if args.ids else None,
+                               args.tiers.split(",") if args.tiers else None)
+    ungradable = [q["id"] for q in questions if "reference_sql" not in q]
+    if ungradable:
+        # Ambiguous questions are graded per reading after a clarification, which isn't built yet
+        raise SystemExit(f"Can't grade yet (no single reference_sql): {', '.join(ungradable)}")
     meta = {
         "type": "meta",
         "started_at": datetime.now().isoformat(timespec="seconds"),
@@ -135,6 +131,8 @@ def main():
         # A short fingerprint of the system prompt, so runs with different prompts can be told apart
         "prompt_hash": hashlib.sha256(SYSTEM_PROMPT.encode()).hexdigest()[:8],
         "git": git_version(),
+        # Scores are only comparable on the same questions
+        "dataset_hash": dataset_hash(),
         # The database isn't in git and can be rebuilt at another scale factor,
         # which changes every count and sum, so record which one was used
         "db": db_info(),
@@ -146,7 +144,7 @@ def main():
     RESULTS_DIR.mkdir(parents=True, exist_ok=True)
     out_path = RESULTS_DIR / f"{datetime.now():%Y-%m-%d_%H%M%S}.jsonl"
     print(f"Running {len(questions)} question(s) x {args.repeats} on {LLM_CONFIG.name}/{LLM_CONFIG.model} "
-          f"(prompt {meta['prompt_hash']}, git {meta['git']})")
+          f"(prompt {meta['prompt_hash']}, dataset {meta['dataset_hash']}, git {meta['git']})")
     print(f"Saving to {out_path}\n")
     log.info("eval_start", extra={**{k: v for k, v in meta.items() if k != "type"}, "results_file": str(out_path)})
 
@@ -168,6 +166,7 @@ def main():
                     "id": q["id"],
                     "run_id": run_id,
                     "repeat": repeat,
+                    "tier": q["tier"],
                     "difficulty": q["difficulty"],
                     "source": q["source"],
                     "outcome": outcome,
