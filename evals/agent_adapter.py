@@ -1,10 +1,17 @@
-"""Run the agent on one question and collect what it did.
+"""The only part of the eval that knows about the agent.
 
-Run from the project root as a module, so `main` can be imported:
+  run_agent(question) runs it on one question and reports what it did, in a
+                      shape the grader understands (see its docstring).
+  describe()          says which agent and settings produced a run; saved in
+                      the results file's meta line.
 
-    python -m evals.agent_runner "How many customers are there in Germany?"
+Swapping in a different agent means changing this file only. To try one question
+(from the project root):
+
+    python -m evals.agent_adapter "How many customers are there in Germany?"
 """
 
+import hashlib
 import logging
 import sys
 import time
@@ -14,15 +21,28 @@ from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langgraph.errors import GraphRecursionError
 
 from log_config import current_run_id
-from main import LLM_CONFIG, RECURSION_LIMIT, graph, make_config
+from main import LLM_CONFIG, RECURSION_LIMIT, SYSTEM_PROMPT, graph, make_config
 
-log = logging.getLogger("evals.agent_runner")
+log = logging.getLogger("evals.agent_adapter")
 
 RATE_LIMIT_RETRIES = 3
 RATE_LIMIT_WAIT_S = 20  # first wait; doubles on each retry
 
 # Prefixes the tools in sql_tools.py use when they return an error as text
 TOOL_ERROR_PREFIXES = ("Error", "SQL error", "SQL syntax error")
+
+
+def describe() -> dict:
+    """The agent's version and settings, as JSON-safe values.
+
+    The summary reads model, fallback_model and requests_per_min from here."""
+    return {
+        "agent": "react_loop",
+        **LLM_CONFIG.describe(),
+        # A short fingerprint of the system prompt, so runs with different prompts can be told apart
+        "prompt_hash": hashlib.sha256(SYSTEM_PROMPT.encode()).hexdigest()[:8],
+        "recursion_limit": RECURSION_LIMIT,
+    }
 
 
 def _tool_failed(msg: ToolMessage) -> bool:

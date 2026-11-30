@@ -1,15 +1,30 @@
 # Evals
 
-The agent is scored by **execution accuracy**: its SQL is run and the result is compared with the result of a reference query (see `compare.py` for the matching rules).
+The agent is scored by **execution accuracy**: its SQL is run and the result is compared with the result of a reference query (see `grader.py` for the matching rules).
 
 ```
-python -m evals.check_dataset               # check the dataset itself (run after editing it)
-python -m evals.run_eval --repeats 3        # score the agent on the graded tiers
-python -m evals.run_eval --tiers natural    # one tier only
-python -m evals.run_eval --ids c01,n03      # specific questions
+python -m evals run --repeats 3             # score the agent on the graded tiers
+python -m evals run --tiers natural         # one tier only
+python -m evals run --ids c01,n03           # specific questions
+python -m evals regrade evals/results/<file>.jsonl   # re-score a saved run with the current grader
+python -m unittest discover -s evals/tests -t .     # test the grader and the dataset (no LLM calls)
 ```
 
-Each run is saved to `evals/results/<timestamp>.jsonl`. Its first line records what produced the scores: model, prompt hash, git commit, database build and `dataset_hash`. Scores are only comparable between runs with the same `dataset_hash`.
+Run the tests after editing `questions.jsonl`, changing `grader.py`, or rebuilding the database. After a grader change, also re-grade the latest baseline: a grader change that flips outcomes should be explained before any agent change is compared against that baseline.
+
+Each run is saved to `evals/results/<timestamp>.jsonl`. Its first line records what produced the scores: the agent and model, prompt hash, git commit, database build and `dataset_hash`. Scores are only comparable between runs with the same `dataset_hash`.
+
+## Layout
+
+| File | Job |
+|---|---|
+| `questions.jsonl` | The questions and their reference queries |
+| `dataset.py` | Load questions; `problems()` checks one question |
+| `grader.py` | Is an answer right? `grade()` gives a run's outcome, `execution_match()` compares results |
+| `agent_adapter.py` | The only file that knows about the agent: runs it on one question, describes its version |
+| `results.py` | Results files: write, read, summarise |
+| `__main__.py` | The `python -m evals` command: `run` and `regrade` |
+| `tests/` | Tests of the grader and of the dataset |
 
 ## Tiers
 
@@ -41,7 +56,7 @@ Ambiguous questions add:
 - **Select only the columns the question asks for.** Extra columns in the agent's result are allowed, missing ones fail, so a minimal reference is the fairest one. For "which supplier...", select the name, not the name and the revenue.
 - **Avoid ties.** If two rows tie at a `LIMIT` boundary or inside an ordered result, the correct answer depends on how the database breaks ties. Run the query with `LIMIT N+1` to check. The current data has many ties in part retail prices and per-customer order counts.
 - **Avoid formats with more than one correct answer** unless the question pins one down. For example, a fraction vs a percentage, or a month number vs a date.
-- Run `python -m evals.check_dataset` after any edit. It checks the fields, runs every reference query, and confirms that the readings of each ambiguous question really give different results.
+- Run the tests after any edit. `tests/test_dataset.py` checks the fields, runs every reference query, and confirms that the readings of each ambiguous question really give different results.
 
 ## Conventions
 

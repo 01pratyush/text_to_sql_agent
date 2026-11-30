@@ -2,7 +2,7 @@
 
 Pick one with the LLM_PROVIDER environment variable (default: groq):
 
-    $env:LLM_PROVIDER = "cerebras"; python -m evals.run_eval
+    $env:LLM_PROVIDER = "cerebras"; python -m evals run
 
 To add a provider, add an entry to PROVIDERS. Provider-specific model settings
 go in its model_kwargs.
