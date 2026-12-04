@@ -9,6 +9,7 @@ go in its model_kwargs.
 """
 
 import os
+import warnings
 from dataclasses import dataclass, field
 
 import groq
@@ -18,6 +19,11 @@ from langchain_core.language_models import BaseChatModel
 from langchain_core.rate_limiters import InMemoryRateLimiter
 from langchain_groq import ChatGroq
 from pydantic import BaseModel
+
+# langchain_openai (under ChatCerebras) dumps the SDK's structured-output response,
+# whose "parsed" field is typed None, so Pydantic warns on every call. The parsed
+# output is unaffected
+warnings.filterwarnings("ignore", message="Pydantic serializer warnings", category=UserWarning)
 
 DEFAULT_PROVIDER = "groq"
 

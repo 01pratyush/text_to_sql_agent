@@ -10,7 +10,8 @@ import unittest
 
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 
-from main import SqlQuery, Understanding, build_graph
+from agent.graph import build_graph
+from agent.state import SqlQuery, Understanding
 
 logging.disable(logging.CRITICAL)
 
