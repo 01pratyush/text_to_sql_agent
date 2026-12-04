@@ -17,6 +17,7 @@ from langchain_cerebras import ChatCerebras
 from langchain_core.language_models import BaseChatModel
 from langchain_core.rate_limiters import InMemoryRateLimiter
 from langchain_groq import ChatGroq
+from pydantic import BaseModel
 
 DEFAULT_PROVIDER = "groq"
 
@@ -80,8 +81,15 @@ def get_provider_config() -> ProviderConfig:
     return PROVIDERS[name]
 
 
-def _make_chat_model(config: ProviderConfig, model: str, tools: list):
-    """bind_tools converts the tool objects to JSON schemas and attaches them to every call."""
+def _make_chat_model(config: ProviderConfig, model: str, schema: type[BaseModel]):
+    """A chat model whose reply must fit schema.
+
+    json_schema with strict=True makes the provider enforce the schema. Without
+    strict, Groq treats the schema as a hint, and gpt-oss-20b (the fallback) once
+    replied with the schema itself. Function calling fails on Groq: gpt-oss
+    sometimes answers in prose instead of calling the tool. include_raw=True
+    returns {"raw", "parsed", "parsing_error"}, so output that still doesn't
+    parse comes back as parsing_error, not an exception."""
     rate_limiter = None
     if config.requests_per_min:
         # max_bucket_size=1 prevents bursts: calls are evenly spaced, even after an idle period
@@ -89,17 +97,18 @@ def _make_chat_model(config: ProviderConfig, model: str, tools: list):
             requests_per_second=config.requests_per_min / 60,
             max_bucket_size=1,
         )
-    return config.chat_class(model=model, rate_limiter=rate_limiter, **config.model_kwargs).bind_tools(tools)
+    chat = config.chat_class(model=model, rate_limiter=rate_limiter, **config.model_kwargs)
+    return chat.with_structured_output(schema, method="json_schema", strict=True, include_raw=True)
 
 
-def build_llm(config: ProviderConfig, tools: list):
-    """The chat model for the agent, with tools bound and the fallback attached if there is one."""
-    llm = _make_chat_model(config, config.model, tools)
+def build_llm(config: ProviderConfig, schema: type[BaseModel]):
+    """The chat model for a node with structured output, with the fallback attached if there is one."""
+    llm = _make_chat_model(config, config.model, schema)
     if config.fallback_model is None:
         return llm
     # Each call starts on model and switches only on a rate limit. Other errors
     # (bad request, auth) are raised, since another model wouldn't fix them
     return llm.with_fallbacks(
-        [_make_chat_model(config, config.fallback_model, tools)],
+        [_make_chat_model(config, config.fallback_model, schema)],
         exceptions_to_handle=config.rate_limit_errors,
     )

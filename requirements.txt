@@ -161,6 +161,7 @@ protobuf==7.36.2
     #   opentelemetry-proto
 pydantic==2.14.1
     # via
+    #   -r requirements.in
     #   groq
     #   langchain-core
     #   langgraph

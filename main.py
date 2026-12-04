@@ -1,108 +1,133 @@
+"""The text-to-SQL agent: a fixed LangGraph pipeline, built one node at a time.
+
+So far it has one node, understand: it turns the user's latest message (a new
+question or a follow-up) into a standalone question plus the assumptions made
+to interpret it. The later nodes will read only that question, never the history.
+
+    python main.py
+"""
+
 import logging
 import sys
+import warnings
 
 from dotenv import load_dotenv
-from langchain_core.messages import HumanMessage, SystemMessage
+from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 from langgraph.checkpoint.memory import InMemorySaver
-from langgraph.errors import GraphRecursionError
-from langgraph.graph import START, MessagesState, StateGraph
-from langgraph.prebuilt import ToolNode, tools_condition
+from langgraph.graph import END, START, MessagesState, StateGraph
+from pydantic import BaseModel, Field
 
 from agent_callbacks import LoggingCallbackHandler
 from llm_config import build_llm, get_provider_config
 from log_config import run_context, setup_logging
-from sql_tools import SQL_TOOLS, schema_summary
 from tracing import setup_tracing
 
-log = logging.getLogger("cli")
+log = logging.getLogger("agent")
 
 load_dotenv()
 
 # Windows consoles default to cp1252, which can't print some characters LLMs emit
 sys.stdout.reconfigure(encoding="utf-8")
 
+# langchain_openai (under ChatCerebras) dumps the SDK's structured-output response,
+# whose "parsed" field is typed None, so Pydantic warns on every call. The parsed
+# output is unaffected
+warnings.filterwarnings("ignore", message="Pydantic serializer warnings", category=UserWarning)
+
 # Which provider and models to use: see llm_config.py
 LLM_CONFIG = get_provider_config()
-# Safety limit on the agent <-> tools cycle within one user turn. Counts graph
-# steps (node runs), not rounds: agent + tools = 2 steps per round, so 25 allows
-# ~12 rounds (exploring the schema and fixing failed queries takes several)
-RECURSION_LIMIT = 25
 
-SYSTEM_PROMPT = f"""You are a data analyst answering questions about a DuckDB database \
-(the TPC-H benchmark: customers, orders, line items, parts, suppliers, nations, regions).
+# No database schema here: this node works on language only. Tables, columns and
+# formulas are decided later, by the node that writes the SQL
+UNDERSTAND_PROMPT = """You read a conversation with a user who asks questions about \
+business data: customers, orders, products, suppliers and the countries and regions they are in.
 
-How to work:
-1. The database schema is below, so don't call list_tables or describe_table just to
-   learn it. Use the exact column names shown. Call describe_table only when you need
-   example values from a table.
-2. Write one DuckDB SELECT query and run it with run_sql. You must do this before
-   answering: SQL written in your reply is not executed and gives the user no answer.
-3. If the query fails or the result looks wrong, read the error, fix the query, and retry.
-4. Results are capped at 50 rows, so aggregate in SQL or use ORDER BY ... LIMIT.
+Rewrite the user's latest message as a standalone question: one that can be answered
+correctly by someone who sees only that question, not the conversation.
 
-Answer format:
-- Give the answer in plain language first, stating the actual values from the run_sql result.
-  Never state a number or fact that didn't come from a tool result.
-- Then show the final SQL query you ran, exactly as you ran it, in a ```sql code block.
-- If the data can't answer the question, say so instead of guessing.
-
-Database schema:
-{schema_summary()}"""
-
-# The tools live in sql_tools.py: list_tables, describe_table, run_sql
-TOOLS = SQL_TOOLS
+Rules:
+1. Resolve references to earlier turns ("that", "those customers", "and for 1996?",
+   "break it down by month") using the conversation.
+2. If the latest message is a new question unrelated to earlier turns, don't carry
+   anything over from them.
+3. Keep everything the user stated: numbers, names, filters, time ranges, limits, sort
+   order. Don't add requirements the user didn't ask for.
+4. List as assumptions only how you read vague wording the user didn't spell out, where
+   another reading would change the answer: what "top" is ranked by, what "recent" or
+   "big" means. Don't mention tables, columns or formulas.
+   If the question is already precise, return it unchanged with no assumptions.
+5. Don't write SQL."""
 
 
-llm_with_tools = build_llm(LLM_CONFIG, TOOLS)
+class Understanding(BaseModel):
+    """The user's latest message, as a standalone question."""
+    question: str = Field(description="The latest message as a question answerable without the conversation")
+    assumptions: list[str] = Field(description="Interpretation choices the user didn't state; empty if none")
+
+
+class State(MessagesState):
+    # messages (from MessagesState): the conversation, appended to each turn
+    question: str
+    assumptions: list[str]
 
 
 # ---------------------------------------------------------------------------
 # Nodes: the steps of the graph
 # ---------------------------------------------------------------------------
 
-def agent(state: MessagesState):
-    """Call the LLM with the conversation so far."""
-    # The system prompt is added on every call instead of being stored in state,
-    # so changing it takes effect without touching saved conversations
-    messages = [SystemMessage(content=SYSTEM_PROMPT)] + state["messages"]
-    response = llm_with_tools.invoke(messages)
-    # Returning a list *appends* to state["messages"] (the add_messages reducer)
-    return {"messages": [response]}
+def make_understand(llm):
+    """The understand node, calling llm: a structured-output model built by llm_config.build_llm,
+    which returns {"raw", "parsed", "parsing_error"} (tests pass a fake)."""
 
+    def understand(state: State) -> dict:
+        # The system prompt is added on every call instead of being stored in state,
+        # so changing it takes effect without touching saved conversations
+        out = llm.invoke([SystemMessage(content=UNDERSTAND_PROMPT)] + state["messages"])
+        result = out["parsed"]
+        fallback = result is None
+        if fallback:
+            # Output that doesn't fit the schema: go on with the message as the user wrote it
+            result = Understanding(question=state["messages"][-1].content, assumptions=[])
+        log.info("understand_result", extra={
+            "question": result.question,
+            "assumptions": result.assumptions,
+            "fallback": fallback,
+            "parsing_error": str(out["parsing_error"]) if fallback else None,
+        })
+        return {
+            "question": result.question,
+            "assumptions": result.assumptions,
+            # The reply joins the conversation, so the next turn sees how this one was understood
+            "messages": [AIMessage(content=result.model_dump_json())],
+        }
 
-# ToolNode runs every tool call in the last AIMessage and returns ToolMessages
-# with matching tool_call_ids. By default it only catches invalid arguments
-# (sent back to the model as text); any other exception a tool raises stops
-# the graph, so the tools in sql_tools.py return expected errors (bad SQL,
-# unknown table) as strings instead of raising
-tool_node = ToolNode(TOOLS)
+    return understand
 
 
 # ---------------------------------------------------------------------------
-# Graph: nodes + edges form the inner loop
+# Graph
 #
-#   START -> agent --(tool calls?)--> tools -> agent ...
-#                 \--(no tool calls)--> END
+#   START -> understand -> END
 # ---------------------------------------------------------------------------
 
-builder = StateGraph(MessagesState)
-builder.add_node("agent", agent)
-builder.add_node("tools", tool_node)
-builder.add_edge(START, "agent")
-builder.add_conditional_edges("agent", tools_condition)  # "tools" if tool calls, else END
-builder.add_edge("tools", "agent")                       # model reads the tool results
+def build_graph(llm):
+    builder = StateGraph(State)
+    builder.add_node("understand", make_understand(llm))
+    builder.add_edge(START, "understand")
+    builder.add_edge("understand", END)
+    # The checkpointer saves state after every step, keyed by thread_id.
+    # InMemorySaver keeps it in RAM, so history is lost when the program exits
+    return builder.compile(checkpointer=InMemorySaver())
 
-# The checkpointer saves state after every step, keyed by thread_id.
-# InMemorySaver keeps it in RAM, so history is lost when the program exits
-graph = builder.compile(checkpointer=InMemorySaver())
+
+graph = build_graph(build_llm(LLM_CONFIG, Understanding))
 
 
 def make_config(thread_id: str) -> dict:
-    """Run config for one conversation: its thread, the step limit, and the
-    logging callbacks (passed down to every LLM and tool call in the run)."""
+    """Run config for one conversation: its thread and the logging callbacks
+    (passed down to every LLM call in the run)."""
     return {
         "configurable": {"thread_id": thread_id},
-        "recursion_limit": RECURSION_LIMIT,
         "callbacks": [LoggingCallbackHandler()],
     }
 
@@ -116,8 +141,7 @@ def main():
     setup_tracing("text-to-sql-chat")
     config = make_config("chat-1")
     log.info("session_start", extra={"provider": LLM_CONFIG.name, "model": LLM_CONFIG.model, "thread_id": "chat-1"})
-    print("Chat started. Type 'exit' to quit, 'history' to see the messages list.")
-    print("Tool calls are logged below each question (set LOG_LEVEL=WARNING to hide them).\n")
+    print("Chat started. Type 'exit' to quit, 'history' to see the messages list.\n")
 
     while True:
         user_input = input("You: ").strip()
@@ -133,7 +157,7 @@ def main():
 
         # Only the NEW message is sent; earlier ones are loaded from the checkpointer
         inputs = {"messages": [HumanMessage(content=user_input)]}
-        # One run_id per turn: every LLM and tool event in this turn is tagged with it
+        # One run_id per turn: every event in this turn is tagged with it
         with run_context() as run_id:
             log.info("turn_start", extra={"question": user_input})
             try:
@@ -141,9 +165,6 @@ def main():
                 result = graph.invoke(inputs, {**config, "metadata": {"run_id": run_id}})
                 reply = result["messages"][-1].content
                 log.info("turn_end", extra={"status": "ok"})
-            except GraphRecursionError:
-                reply = "Stopped: too many tool calls in one turn."
-                log.warning("turn_end", extra={"status": "recursion_limit"})
             except Exception:
                 log.exception("turn_end", extra={"status": "error"})
                 reply = "Sorry, something went wrong (details are in logs/agent.jsonl)."

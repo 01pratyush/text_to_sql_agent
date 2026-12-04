@@ -10,6 +10,7 @@ langgraph
 python-dotenv
 langchain-cerebras
 openai
+pydantic
 
 # Tracing (tracing.py); the Phoenix server itself is installed separately with pipx
 openinference-instrumentation-langchain
