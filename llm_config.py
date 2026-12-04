@@ -81,6 +81,23 @@ def get_provider_config() -> ProviderConfig:
     return PROVIDERS[name]
 
 
+# One limiter per provider, shared by every model built for it: each node has
+# its own model, but the provider's requests-per-minute limit is per account
+_rate_limiters: dict[str, InMemoryRateLimiter] = {}
+
+
+def _rate_limiter(config: ProviderConfig) -> InMemoryRateLimiter | None:
+    if not config.requests_per_min:
+        return None
+    if config.name not in _rate_limiters:
+        # max_bucket_size=1 prevents bursts: calls are evenly spaced, even after an idle period
+        _rate_limiters[config.name] = InMemoryRateLimiter(
+            requests_per_second=config.requests_per_min / 60,
+            max_bucket_size=1,
+        )
+    return _rate_limiters[config.name]
+
+
 def _make_chat_model(config: ProviderConfig, model: str, schema: type[BaseModel]):
     """A chat model whose reply must fit schema.
 
@@ -90,14 +107,7 @@ def _make_chat_model(config: ProviderConfig, model: str, schema: type[BaseModel]
     sometimes answers in prose instead of calling the tool. include_raw=True
     returns {"raw", "parsed", "parsing_error"}, so output that still doesn't
     parse comes back as parsing_error, not an exception."""
-    rate_limiter = None
-    if config.requests_per_min:
-        # max_bucket_size=1 prevents bursts: calls are evenly spaced, even after an idle period
-        rate_limiter = InMemoryRateLimiter(
-            requests_per_second=config.requests_per_min / 60,
-            max_bucket_size=1,
-        )
-    chat = config.chat_class(model=model, rate_limiter=rate_limiter, **config.model_kwargs)
+    chat = config.chat_class(model=model, rate_limiter=_rate_limiter(config), **config.model_kwargs)
     return chat.with_structured_output(schema, method="json_schema", strict=True, include_raw=True)
 
 

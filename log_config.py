@@ -1,8 +1,8 @@
-"""Structured logging for the agent, tools and evals.
+"""Structured logging for the agent and evals.
 
 Every log call uses an event name as the message plus structured fields:
 
-    log.info("tool_end", extra={"tool": "run_sql", "duration_ms": 41})
+    log.info("sql_executed", extra={"rows_returned": 5, "db_ms": 41})
 
 Two outputs:
   - logs/agent.jsonl : every event at DEBUG and above, one JSON object per line
@@ -29,7 +29,7 @@ MAX_LOG_BYTES = 5_000_000  # rotate after ~5 MB, keeping 3 old files
 CONSOLE_VALUE_CHARS = 160  # long field values are shortened on the console only
 
 # Set per chat turn / eval question; contextvars also reach the threads
-# ToolNode runs tools in, so tool events get the right run_id too
+# LangGraph runs nodes in, so their events get the right run_id too
 _run_id: ContextVar[str | None] = ContextVar("run_id", default=None)
 
 # Attributes every LogRecord has; anything else came from extra={...}

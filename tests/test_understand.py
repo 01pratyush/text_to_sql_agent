@@ -10,7 +10,7 @@ import unittest
 
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 
-from main import Understanding, build_graph
+from main import SqlQuery, Understanding, build_graph
 
 logging.disable(logging.CRITICAL)
 
@@ -31,7 +31,8 @@ class FakeLLM:
 
 
 def run(llm, *messages, thread="t"):
-    graph = build_graph(llm)
+    # The SQL step isn't under test here: it always writes a trivial query
+    graph = build_graph(llm, FakeLLM(*[SqlQuery(sql="SELECT 1")] * len(messages)))
     config = {"configurable": {"thread_id": thread}}
     result = None
     for text in messages:
@@ -43,14 +44,12 @@ class Understand(unittest.TestCase):
     def test_sets_question_and_assumptions_and_replies(self):
         u = Understanding(question="Total revenue in 1995?", assumptions=["by order date"])
         result = run(FakeLLM(u), "revenue in 1995?")
-        self.assertEqual(result["question"], "Total revenue in 1995?")
-        self.assertEqual(result["assumptions"], ["by order date"])
+        self.assertEqual(result["understanding"], u)
         self.assertEqual(Understanding.model_validate_json(result["messages"][-1].content), u)
 
     def test_unparseable_output_falls_back_to_the_message(self):
         result = run(FakeLLM(None), "revenue in 1995?")
-        self.assertEqual(result["question"], "revenue in 1995?")
-        self.assertEqual(result["assumptions"], [])
+        self.assertEqual(result["understanding"], Understanding(question="revenue in 1995?", assumptions=[]))
 
     def test_follow_up_sees_the_conversation(self):
         llm = FakeLLM(Understanding(question="Revenue by year?", assumptions=[]),
@@ -61,7 +60,7 @@ class Understand(unittest.TestCase):
         self.assertEqual([m.content for m in second[1:] if isinstance(m, HumanMessage)],
                          ["revenue by year?", "and by region?"])
         self.assertEqual(len(second), 4)  # system, turn 1 question and reply, turn 2 question
-        self.assertEqual(result["question"], "Revenue by region?")
+        self.assertEqual(result["understanding"].question, "Revenue by region?")
 
 
 if __name__ == "__main__":
