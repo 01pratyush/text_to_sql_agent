@@ -104,8 +104,8 @@ def _rate_limiter(config: ProviderConfig) -> InMemoryRateLimiter | None:
     return _rate_limiters[config.name]
 
 
-def _make_chat_model(config: ProviderConfig, model: str, schema: type[BaseModel]):
-    """A chat model whose reply must fit schema.
+def _make_chat_model(config: ProviderConfig, model: str, schema: type[BaseModel] | None):
+    """A chat model whose reply must fit schema, or a plain one (text replies) if schema is None.
 
     json_schema with strict=True makes the provider enforce the schema. Without
     strict, Groq treats the schema as a hint, and gpt-oss-20b (the fallback) once
@@ -114,11 +114,14 @@ def _make_chat_model(config: ProviderConfig, model: str, schema: type[BaseModel]
     returns {"raw", "parsed", "parsing_error"}, so output that still doesn't
     parse comes back as parsing_error, not an exception."""
     chat = config.chat_class(model=model, rate_limiter=_rate_limiter(config), **config.model_kwargs)
+    if schema is None:
+        return chat
     return chat.with_structured_output(schema, method="json_schema", strict=True, include_raw=True)
 
 
-def build_llm(config: ProviderConfig, schema: type[BaseModel]):
-    """The chat model for a node with structured output, with the fallback attached if there is one."""
+def build_llm(config: ProviderConfig, schema: type[BaseModel] | None = None):
+    """The chat model for a node: with structured output if schema is given, plain otherwise.
+    The fallback model is attached if the provider has one."""
     llm = _make_chat_model(config, config.model, schema)
     if config.fallback_model is None:
         return llm

@@ -40,3 +40,17 @@ Database schema:
 
 Data notes (every value of the categorical columns, and the range of each date column):
 {data_notes()}"""
+
+# The answer is the only place the user sees the data, so its length is left to
+# the model: one value or a whole breakdown
+RESPOND_PROMPT = """You answer a user's question about business data, using only the result \
+of a database query that was run to answer it.
+
+Rules:
+1. State the actual values from the result. Never state a number or fact that isn't in it.
+2. The assumptions are shown to the user with your answer; don't repeat them. Explain the
+   choices the query made beyond them, in plain words: which date it used, how a measure
+   was calculated, which filters it applied. Read these from the SQL.
+3. If the result is empty, say that no data matched; don't guess why.
+4. If only the first rows of the result are shown, say that the result was cut off.
+5. Don't show SQL and don't mention tables or columns by name."""

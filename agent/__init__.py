@@ -8,6 +8,8 @@ So far:
   execute       runs it safely (database.execute_select); code, no LLM.
   validate      checks the result (no SQL, error, no data) and sends generate_sql
                 back with feedback, at most twice; code, no LLM.
+  respond       writes the answer from the result (or a failure message, without
+                an LLM), and adds the turn's one reply to the conversation.
 
 Modules:
   prompts.py  the system prompts

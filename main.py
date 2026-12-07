@@ -3,6 +3,7 @@
     python main.py
 """
 
+import json
 import logging
 import sys
 
@@ -10,7 +11,6 @@ from dotenv import load_dotenv
 from langchain_core.messages import HumanMessage
 
 from agent.graph import create_graph, make_config
-from database import format_rows
 from llm_config import get_provider_config
 from log_config import run_context, setup_logging
 from tracing import setup_tracing
@@ -53,15 +53,12 @@ def main():
             try:
                 # run_id in the metadata tags this turn's Phoenix trace, matching the logs
                 result = graph.invoke(inputs, {**config, "metadata": {"run_id": run_id}})
-                # Temporary, until the respond node writes a reply: show the SQL and its result too
-                query = result["result"]
-                reply = "\n".join([
-                    result["messages"][-1].content,
-                    f"Attempts: {len(result['failed_attempts']) + (result['status'] == 'ok')} ({result['status']})",
-                    f"SQL: {result['sql']}",
-                    f"Error: {query.error}" if query.error else format_rows(query.columns, query.rows)
-                    + ("\n(more rows exist)" if query.truncated else ""),
-                ])
+                # The respond node's reply holds the answer and the assumptions it was
+                # made under: show both. The rest is in the logs and the trace
+                turn = json.loads(result["messages"][-1].content)
+                reply = turn["answer"]
+                if turn["assumptions"]:
+                    reply += "\n\nAssumptions:\n" + "\n".join(f"- {a}" for a in turn["assumptions"])
                 log.info("turn_end", extra={"status": "ok"})
             except Exception:
                 log.exception("turn_end", extra={"status": "error"})

@@ -1,17 +1,18 @@
 """The nodes: the steps of the graph.
 
 An LLM node is built by a make_* function that takes its model, so tests can
-pass a fake. The model is a structured-output model from llm_config.build_llm,
-which returns {"raw", "parsed", "parsing_error"}.
+pass a fake. The models come from llm_config.build_llm: structured-output
+models return {"raw", "parsed", "parsing_error"}; respond's is a plain chat model.
 """
 
+import json
 import logging
 
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 
-from agent.prompts import SQL_PROMPT, UNDERSTAND_PROMPT
+from agent.prompts import RESPOND_PROMPT, SQL_PROMPT, UNDERSTAND_PROMPT
 from agent.state import FailedAttempt, State, Understanding
-from database import QueryResult, execute_select
+from database import QueryResult, execute_select, format_rows
 
 log = logging.getLogger("agent")
 
@@ -36,9 +37,6 @@ def make_understand(llm):
             "understanding": result,
             # The first node of every turn, so it clears the last turn's attempts
             "failed_attempts": [],
-            # The reply joins the conversation, so the next turn sees how this one was understood
-            # (temporary: the respond node will write the turn's reply once it exists)
-            "messages": [AIMessage(content=result.model_dump_json())],
         }
 
     return understand
@@ -124,3 +122,39 @@ def validate(state: State) -> dict:
         "problem": problem,
     })
     return {"status": status, "failed_attempts": failed}
+
+
+def format_respond_request(state: State) -> str:
+    """The question, its assumptions, the SQL and its result, as the answer writer's message."""
+    u, result = state["understanding"], state["result"]
+    text = f"Question: {u.question}"
+    if u.assumptions:
+        text += "\nAssumptions:\n" + "\n".join(f"- {a}" for a in u.assumptions)
+    shown = f"first {len(result.rows)} rows, more exist" if result.truncated else f"{len(result.rows)} rows"
+    text += f"\nSQL: {state['sql']}\nResult ({shown}):\n{format_rows(result.columns, result.rows)}"
+    return text
+
+
+def make_respond(llm):
+    """The answer the user reads, and the turn's one reply in the conversation.
+    llm is a plain chat model (text replies, no schema)."""
+
+    def respond(state: State) -> dict:
+        if state["status"] == "ok":
+            reply = llm.invoke([SystemMessage(content=RESPOND_PROMPT),
+                                HumanMessage(content=format_respond_request(state))])
+            answer = reply.content
+        else:
+            # Out of retries: nothing to answer from, so no LLM call
+            failed = state["failed_attempts"]
+            answer = f"I couldn't get a working query after {len(failed)} attempts. Last problem: {failed[-1].problem}"
+        log.info("respond", extra={"status": state["status"], "answer": answer})
+
+        u = state["understanding"]
+        # The next turn's understand reads this, so it holds how the question was
+        # understood and the answer, but not the SQL or the rows
+        content = json.dumps({"question": u.question, "assumptions": u.assumptions, "answer": answer},
+                             ensure_ascii=False)
+        return {"messages": [AIMessage(content=content)]}
+
+    return respond

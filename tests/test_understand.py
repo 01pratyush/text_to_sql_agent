@@ -5,6 +5,7 @@ Run from the project root:
     python -m unittest discover -s tests -t .
 """
 
+import json
 import logging
 import unittest
 
@@ -31,9 +32,16 @@ class FakeLLM:
                 "parsing_error": None if parsed else ValueError("not JSON")}
 
 
+class FakeChat:
+    """A plain chat model (respond's) that always answers with the same text."""
+
+    def invoke(self, messages):
+        return AIMessage(content="the answer")
+
+
 def run(llm, *messages, thread="t"):
-    # The SQL step isn't under test here: it always writes a trivial query
-    graph = build_graph(llm, FakeLLM(*[SqlQuery(sql="SELECT 1")] * len(messages)))
+    # The later steps aren't under test here: a trivial query, and a fixed answer
+    graph = build_graph(llm, FakeLLM(*[SqlQuery(sql="SELECT 1")] * len(messages)), FakeChat())
     config = {"configurable": {"thread_id": thread}}
     result = None
     for text in messages:
@@ -46,7 +54,9 @@ class Understand(unittest.TestCase):
         u = Understanding(question="Total revenue in 1995?", assumptions=["by order date"])
         result = run(FakeLLM(u), "revenue in 1995?")
         self.assertEqual(result["understanding"], u)
-        self.assertEqual(Understanding.model_validate_json(result["messages"][-1].content), u)
+        # The turn's reply (written by respond) carries the understanding and the answer
+        self.assertEqual(json.loads(result["messages"][-1].content),
+                         {"question": u.question, "assumptions": u.assumptions, "answer": "the answer"})
 
     def test_unparseable_output_falls_back_to_the_message(self):
         result = run(FakeLLM(None), "revenue in 1995?")
