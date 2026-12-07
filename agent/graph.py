@@ -1,13 +1,15 @@
 """Wiring the nodes into a graph:
 
-    START -> understand -> generate_sql -> execute -> END
+    START -> understand -> generate_sql -> execute -> validate --"ok"/"failed"--> END
+                                ^                          |
+                                +--------"retry"-----------+
 """
 
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.checkpoint.serde.jsonplus import JsonPlusSerializer
 from langgraph.graph import END, START, StateGraph
 
-from agent.nodes import execute, make_generate_sql, make_understand
+from agent.nodes import execute, make_generate_sql, make_understand, validate
 from agent.state import STATE_TYPES, SqlQuery, State, Understanding
 from agent_callbacks import LoggingCallbackHandler
 from llm_config import ProviderConfig, build_llm
@@ -19,10 +21,13 @@ def build_graph(understand_llm, sql_llm):
     builder.add_node("understand", make_understand(understand_llm))
     builder.add_node("generate_sql", make_generate_sql(sql_llm))
     builder.add_node("execute", execute)
+    builder.add_node("validate", validate)
     builder.add_edge(START, "understand")
     builder.add_edge("understand", "generate_sql")
     builder.add_edge("generate_sql", "execute")
-    builder.add_edge("execute", END)
+    builder.add_edge("execute", "validate")
+    # validate decides; the retry limit is enforced there, so this loop always ends
+    builder.add_conditional_edges("validate", lambda s: "generate_sql" if s["status"] == "retry" else END)
     # The checkpointer saves state after every step, keyed by thread_id.
     # InMemorySaver keeps it in RAM, so history is lost when the program exits.
     # It only loads back types it knows (messages, dates, Decimals...), so our

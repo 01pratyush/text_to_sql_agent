@@ -57,6 +57,7 @@ def main():
                 query = result["result"]
                 reply = "\n".join([
                     result["messages"][-1].content,
+                    f"Attempts: {len(result['failed_attempts']) + (result['status'] == 'ok')} ({result['status']})",
                     f"SQL: {result['sql']}",
                     f"Error: {query.error}" if query.error else format_rows(query.columns, query.rows)
                     + ("\n(more rows exist)" if query.truncated else ""),

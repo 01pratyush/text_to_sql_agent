@@ -5,6 +5,8 @@ JSON schema). State is what the graph keeps: the conversation, plus one field
 per node output, which the next nodes read.
 """
 
+from typing import Literal
+
 from langgraph.graph import MessagesState
 from pydantic import BaseModel, Field
 
@@ -22,13 +24,22 @@ class SqlQuery(BaseModel):
     sql: str = Field(description="A single DuckDB SELECT statement")
 
 
+class FailedAttempt(BaseModel):
+    """An attempt validate found a problem with, kept for generate_sql's next try."""
+    sql: str | None                             # None if no SQL was generated
+    kind: Literal["no_sql", "error", "empty"]
+    problem: str                                # the feedback generate_sql reads
+
+
 class State(MessagesState):
     # messages (from MessagesState): the conversation, appended to each turn.
     # The other fields are overwritten every turn
-    understanding: Understanding   # from understand
-    sql: str | None                # from generate_sql; None if none could be generated
-    result: QueryResult            # from execute
+    understanding: Understanding          # from understand
+    sql: str | None                       # from generate_sql; None if none could be generated
+    result: QueryResult                   # from execute
+    failed_attempts: list[FailedAttempt]  # from validate; reset to [] by understand each turn
+    status: Literal["ok", "retry", "failed"]  # from validate: what happens next
 
 
 # Our own classes stored in State; the checkpointer only loads back types it was told about
-STATE_TYPES = [Understanding, QueryResult]
+STATE_TYPES = [Understanding, QueryResult, FailedAttempt]

@@ -10,7 +10,7 @@ import logging
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 
 from agent.prompts import SQL_PROMPT, UNDERSTAND_PROMPT
-from agent.state import State, Understanding
+from agent.state import FailedAttempt, State, Understanding
 from database import QueryResult, execute_select
 
 log = logging.getLogger("agent")
@@ -34,6 +34,8 @@ def make_understand(llm):
         })
         return {
             "understanding": result,
+            # The first node of every turn, so it clears the last turn's attempts
+            "failed_attempts": [],
             # The reply joins the conversation, so the next turn sees how this one was understood
             # (temporary: the respond node will write the turn's reply once it exists)
             "messages": [AIMessage(content=result.model_dump_json())],
@@ -42,22 +44,29 @@ def make_understand(llm):
     return understand
 
 
-def format_sql_request(u: Understanding) -> str:
-    """The question and its assumptions, as the SQL writer's message."""
+def format_sql_request(u: Understanding, failed: list[FailedAttempt]) -> str:
+    """The question, its assumptions and any failed attempts, as the SQL writer's message."""
     text = f"Question: {u.question}"
     if u.assumptions:
         text += "\nAssumptions:\n" + "\n".join(f"- {a}" for a in u.assumptions)
+    if failed:
+        # All of them, oldest first, so it doesn't go back to a query that already failed
+        text += "\nPrevious attempts, which failed:"
+        for i, f in enumerate(failed, 1):
+            text += f"\n{i}. SQL: {f.sql or 'none'}\n   Problem: {f.problem}"
     return text
 
 
 def make_generate_sql(llm):
-    """It sees only the understood question, never the conversation."""
+    """It sees only the understood question (and this turn's failed attempts), never the conversation."""
 
     def generate_sql(state: State) -> dict:
+        failed = state["failed_attempts"]
         out = llm.invoke([SystemMessage(content=SQL_PROMPT),
-                          HumanMessage(content=format_sql_request(state["understanding"]))])
+                          HumanMessage(content=format_sql_request(state["understanding"], failed))])
         sql = out["parsed"].sql.strip() if out["parsed"] else None
         log.info("sql_generated", extra={
+            "attempt": len(failed) + 1,
             "sql": sql,
             "parsing_error": str(out["parsing_error"]) if sql is None else None,
         })
@@ -71,3 +80,47 @@ def execute(state: State) -> dict:
     if state["sql"] is None:
         return {"result": QueryResult(error="no SQL was generated")}
     return {"result": execute_select(state["sql"])}
+
+
+# At most this many retries per turn, so at most MAX_RETRIES + 1 attempts
+MAX_RETRIES = 2
+
+
+def check(sql: str | None, result: QueryResult) -> tuple[str | None, str | None]:
+    """(kind, problem) for an attempt that went wrong, or (None, None) if it's fine.
+    problem is written for generate_sql, which reads it on its next try."""
+    if sql is None:
+        return "no_sql", "Your reply contained no valid SQL."
+    if result.error:
+        return "error", f"The query failed: {result.error}"
+    # True for no rows, and for rows of only NULLs: a SUM or AVG over no rows still returns one row
+    if all(v is None for row in result.rows for v in row):
+        return "empty", "The query returned no data. Check filter values and conditions against the data notes."
+    return None, None
+
+
+def validate(state: State) -> dict:
+    """Decide what happens after execute: done ("ok"), try again ("retry"), or give up ("failed")."""
+    failed = state["failed_attempts"]
+    kind, problem = check(state["sql"], state["result"])
+    retries_left = len(failed) < MAX_RETRIES
+
+    if kind is None:
+        status = "ok"
+    elif kind == "empty" and (not retries_left or any(f.kind == "empty" for f in failed)):
+        # No data can be the right answer: accept it once it was retried, or when out of retries
+        status = "ok"
+    elif retries_left:
+        status = "retry"
+    else:
+        status = "failed"
+
+    if status != "ok":
+        failed = failed + [FailedAttempt(sql=state["sql"], kind=kind, problem=problem)]
+    log.info("validation", extra={
+        "attempt": len(state["failed_attempts"]) + 1,
+        "status": status,
+        "kind": kind,
+        "problem": problem,
+    })
+    return {"status": status, "failed_attempts": failed}

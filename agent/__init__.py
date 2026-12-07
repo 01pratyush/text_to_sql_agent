@@ -6,6 +6,8 @@ So far:
                 it. The only node that reads the conversation history.
   generate_sql  writes one DuckDB query for that question, knowing the schema.
   execute       runs it safely (database.execute_select); code, no LLM.
+  validate      checks the result (no SQL, error, no data) and sends generate_sql
+                back with feedback, at most twice; code, no LLM.
 
 Modules:
   prompts.py  the system prompts

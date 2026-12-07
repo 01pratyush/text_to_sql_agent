@@ -33,6 +33,7 @@ Rules:
 2. Follow the given assumptions.
 3. Aggregate in SQL. When listing rows, use ORDER BY ... LIMIT unless the question asks
    for every row; at most {MAX_ROWS} rows of a result are kept.
+4. If previous attempts are listed, fix the problem described; don't repeat a failed query.
 
 Database schema:
 {schema_summary()}
