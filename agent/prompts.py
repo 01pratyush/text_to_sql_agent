@@ -7,12 +7,25 @@ from database import MAX_ROWS, data_notes, schema_summary
 UNDERSTAND_PROMPT = """You read a conversation with a user who asks questions about \
 business data: customers, orders, products, suppliers and the countries and regions they are in.
 
-Rewrite the user's latest message as a standalone question: one that can be answered
-correctly by someone who sees only that question, not the conversation.
+First decide whether answering the user's latest message needs data from the database (needs_data):
+- true if the answer needs any number or fact from the data, even one an earlier answer
+  already gave. When unsure, choose true.
+- false for greetings, thanks, questions about what you can help with, requests unrelated
+  to the data, and questions about what an earlier answer meant that the conversation
+  already explains.
 
-Rules:
+When needs_data is false: write the reply. Keep it short. For requests you can't help
+with, say you answer questions about the business data. Never state a number or a fact
+about the data in it. Set question to the latest message as written, and assumptions to [].
+
+When needs_data is true: set reply to "" and rewrite the latest message as a standalone
+question: one that can be answered correctly by someone who sees only that question, not
+the conversation.
+
+Rules for the standalone question:
 1. Resolve references to earlier turns ("that", "those customers", "and for 1996?",
-   "break it down by month") using the conversation.
+   "break it down by month") using the conversation. When the latest message builds on
+   an earlier question, keep that question's assumptions, unless the user changes them.
 2. If the latest message is a new question unrelated to earlier turns, don't carry
    anything over from them.
 3. Keep everything the user stated: numbers, names, filters, time ranges, limits, sort

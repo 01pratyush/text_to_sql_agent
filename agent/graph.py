@@ -1,8 +1,9 @@
 """Wiring the nodes into a graph:
 
-    START -> understand -> generate_sql -> execute -> validate --"ok"/"failed"--> respond -> END
-                                ^                          |
-                                +--------"retry"-----------+
+    START -> understand --needs data--> generate_sql -> execute -> validate --"ok"/"failed"--> respond -> END
+                 |                           ^                       |                          ^
+                 |                           +--------"retry"--------+                          |
+                 +--------------------------- no data needed (chat) ----------------------------+
 """
 
 from langgraph.checkpoint.memory import InMemorySaver
@@ -24,7 +25,9 @@ def build_graph(understand_llm, sql_llm, respond_llm):
     builder.add_node("validate", validate)
     builder.add_node("respond", make_respond(respond_llm))
     builder.add_edge(START, "understand")
-    builder.add_edge("understand", "generate_sql")
+    # Messages that need no data (small talk, questions about the agent) skip the SQL steps
+    builder.add_conditional_edges("understand",
+                                  lambda s: "generate_sql" if s["understanding"].needs_data else "respond")
     builder.add_edge("generate_sql", "execute")
     builder.add_edge("execute", "validate")
     # validate decides; the retry limit is enforced there, so this loop always ends

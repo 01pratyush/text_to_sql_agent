@@ -14,9 +14,14 @@ from database import QueryResult
 
 
 class Understanding(BaseModel):
-    """The user's latest message, as a standalone question."""
+    """The user's latest message: either a data question, made standalone, or a message
+    understand replies to itself (small talk, questions about the agent, off-topic requests).
+    No defaults: strict JSON-schema output needs every field to be required."""
+    # First, so the model decides what kind of message it is before writing the rest
+    needs_data: bool = Field(description="True if answering needs any number or fact from the data")
     question: str = Field(description="The latest message as a question answerable without the conversation")
     assumptions: list[str] = Field(description="Interpretation choices the user didn't state; empty if none")
+    reply: str = Field(description="When needs_data is false, the reply to the user; otherwise empty")
 
 
 class SqlQuery(BaseModel):

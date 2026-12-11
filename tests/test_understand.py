@@ -51,7 +51,7 @@ def run(llm, *messages, thread="t"):
 
 class Understand(unittest.TestCase):
     def test_sets_question_and_assumptions_and_replies(self):
-        u = Understanding(question="Total revenue in 1995?", assumptions=["by order date"])
+        u = Understanding(needs_data=True, reply="", question="Total revenue in 1995?", assumptions=["by order date"])
         result = run(FakeLLM(u), "revenue in 1995?")
         self.assertEqual(result["understanding"], u)
         # The turn's reply (written by respond) carries the understanding and the answer
@@ -60,11 +60,11 @@ class Understand(unittest.TestCase):
 
     def test_unparseable_output_falls_back_to_the_message(self):
         result = run(FakeLLM(None), "revenue in 1995?")
-        self.assertEqual(result["understanding"], Understanding(question="revenue in 1995?", assumptions=[]))
+        self.assertEqual(result["understanding"], Understanding(needs_data=True, reply="", question="revenue in 1995?", assumptions=[]))
 
     def test_follow_up_sees_the_conversation(self):
-        llm = FakeLLM(Understanding(question="Revenue by year?", assumptions=[]),
-                      Understanding(question="Revenue by region?", assumptions=[]))
+        llm = FakeLLM(Understanding(needs_data=True, reply="", question="Revenue by year?", assumptions=[]),
+                      Understanding(needs_data=True, reply="", question="Revenue by region?", assumptions=[]))
         result = run(llm, "revenue by year?", "and by region?")
         second = llm.calls[1]
         self.assertIsInstance(second[0], SystemMessage)

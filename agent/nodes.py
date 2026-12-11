@@ -24,12 +24,19 @@ def make_understand(llm):
         out = llm.invoke([SystemMessage(content=UNDERSTAND_PROMPT)] + state["messages"])
         result = out["parsed"]
         fallback = result is None
+        # Both guards lean towards data: not answering a real question is the worse mistake
         if fallback:
             # Output that doesn't fit the schema: go on with the message as the user wrote it
-            result = Understanding(question=state["messages"][-1].content, assumptions=[])
+            result = Understanding(needs_data=True, question=state["messages"][-1].content,
+                                   assumptions=[], reply="")
+        elif not result.needs_data and not result.reply.strip():
+            # A chat turn with nothing to say: treat it as a data question instead
+            result = result.model_copy(update={"needs_data": True, "reply": ""})
         log.info("understand_result", extra={
+            "needs_data": result.needs_data,
             "question": result.question,
             "assumptions": result.assumptions,
+            "reply": result.reply or None,
             "fallback": fallback,
             "parsing_error": str(out["parsing_error"]) if fallback else None,
         })
@@ -140,17 +147,22 @@ def make_respond(llm):
     llm is a plain chat model (text replies, no schema)."""
 
     def respond(state: State) -> dict:
-        if state["status"] == "ok":
+        u = state["understanding"]
+        # Chat turns are checked first: on them status, sql and result still hold
+        # the previous turn's values, which must not be answered from
+        if not u.needs_data:
+            path, answer = "chat", u.reply
+        elif state["status"] == "ok":
             reply = llm.invoke([SystemMessage(content=RESPOND_PROMPT),
                                 HumanMessage(content=format_respond_request(state))])
-            answer = reply.content
+            path, answer = "answer", reply.content
         else:
             # Out of retries: nothing to answer from, so no LLM call
             failed = state["failed_attempts"]
+            path = "failed"
             answer = f"I couldn't get a working query after {len(failed)} attempts. Last problem: {failed[-1].problem}"
-        log.info("respond", extra={"status": state["status"], "answer": answer})
+        log.info("respond", extra={"path": path, "answer": answer})
 
-        u = state["understanding"]
         # The next turn's understand reads this, so it holds how the question was
         # understood and the answer, but not the SQL or the rows
         content = json.dumps({"question": u.question, "assumptions": u.assumptions, "answer": answer},
